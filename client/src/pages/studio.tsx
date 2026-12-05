@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Link, useLocation } from "wouter";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, ArrowUpRight, Download, Loader2, Sparkles } from "lucide-react";
-import { api, exportUrl, useRuns, useRoles, useSchedules } from "@/lib/api";
+import { api, exportUrl, useEngine, useRuns, useRoles, useSchedules } from "@/lib/api";
 import { useWorkspace } from "@/lib/workspace";
 import { parsePackage } from "@/lib/types";
 import { CopyButton, Eyebrow, PageHeader } from "@/components/bits";
@@ -23,6 +23,7 @@ export default function StudioPage() {
   const runs = useRuns(currentId ?? undefined);
   const roles = useRoles(currentId ?? undefined);
   const schedules = useSchedules(currentId ?? undefined);
+  const engine = useEngine();
   const queryClient = useQueryClient();
   const [, navigate] = useLocation();
 
@@ -106,8 +107,15 @@ export default function StudioPage() {
               <h2 id="composer-heading" className="font-display text-[15px] font-medium">
                 New content package
               </h2>
-              <span className="mono text-[12px] uppercase tracking-[0.12em] text-muted-foreground">
-                5 agents · 1 pass
+              <span className="flex items-center gap-2 font-mono text-[12px] uppercase tracking-[0.12em] text-muted-foreground">
+                <span
+                  className={cn(
+                    "h-1.5 w-1.5 rounded-full",
+                    engine.data?.mode === "model" ? "bg-[#7fae6a]" : "bg-border",
+                  )}
+                  aria-hidden
+                />
+                {engine.data?.mode === "model" ? `Live model · ${engine.data.model}` : "Local engine"}
               </span>
             </div>
             <form onSubmit={runPipeline} className="panel p-4 sm:p-5">

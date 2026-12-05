@@ -176,7 +176,7 @@ export interface IStorage {
   deleteSchedule(id: number): void;
   listRuns(workspaceId: number): Run[];
   getRun(id: number): Run | undefined;
-  createRun(workspaceId: number, data: { brief: string; platform: string; tone: string }): Run;
+  createRun(workspaceId: number, data: { brief: string; platform: string; tone: string; output?: string }): Run;
   deleteRun(id: number): void;
 }
 
@@ -352,8 +352,8 @@ export class DatabaseStorage implements IStorage {
     return db.select().from(runs).where(eq(runs.id, id)).get();
   }
 
-  createRun(workspaceId: number, data: { brief: string; platform: string; tone: string }): Run {
-    const pkg = generatePackage(data);
+  createRun(workspaceId: number, data: { brief: string; platform: string; tone: string; output?: string }): Run {
+    const pkg = data.output ?? JSON.stringify(generatePackage(data));
     return db
       .insert(runs)
       .values({
@@ -362,7 +362,7 @@ export class DatabaseStorage implements IStorage {
         platform: data.platform,
         tone: data.tone,
         status: "complete",
-        output: JSON.stringify(pkg),
+        output: pkg,
         createdAt: now(),
       })
       .returning()

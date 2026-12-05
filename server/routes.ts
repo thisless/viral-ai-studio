@@ -2,21 +2,24 @@ import type { Express, Request, Response, NextFunction } from "express";
 import type { Server } from "node:http";
 import { randomBytes } from "node:crypto";
 import { storage, ensureSeed, hashPassword, verifyPassword, DEMO_EMAIL } from "./storage";
+import { engineStatus, generateWithModel, isProvider, modelEnabled, verifyKey, type EngineOverride } from "./model";
 
-const tokens = new Map<string, number>();
+type Session = { userId: number; engine?: EngineOverride };
+const tokens = new Map<string, Session>();
 
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace Express {
     interface Request {
       userId?: number;
+      authToken?: string;
     }
   }
 }
 
 function issueToken(userId: number): string {
   const token = randomBytes(24).toString("hex");
-  tokens.set(token, userId);
+  tokens.set(token, { userId });
   return token;
 }
 
@@ -28,11 +31,12 @@ function auth(req: Request, res: Response, next: NextFunction) {
   const header = req.headers.authorization ?? "";
   const queryToken = typeof req.query.token === "string" ? req.query.token : "";
   const token = header.startsWith("Bearer ") ? header.slice(7) : queryToken;
-  const userId = tokens.get(token);
-  if (!userId) {
+  const session = tokens.get(token);
+  if (!session) {
     return res.status(401).json({ message: "Not signed in" });
   }
-  req.userId = userId;
+  req.userId = session.userId;
+  req.authToken = token;
   next();
 }
 
@@ -60,6 +64,35 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   ensureSeed();
 
   app.get("/api/health", (_req, res) => res.json({ ok: true }));
+  const sessionEngine = (req: Request) => (req.authToken ? tokens.get(req.authToken)?.engine : undefined);
+
+  app.get("/api/engine", (req, res) => {
+    const token = (req.headers.authorization ?? "").startsWith("Bearer ")
+      ? (req.headers.authorization as string).slice(7)
+      : typeof req.query.token === "string"
+        ? req.query.token
+        : "";
+    res.json(engineStatus(token ? tokens.get(token)?.engine : undefined));
+  });
+
+  app.post("/api/engine/key", auth, async (req, res) => {
+    const { provider, key, model } = req.body ?? {};
+    if (!isProvider(provider)) return res.status(400).json({ message: "Choose a supported provider." });
+    if (!key || String(key).trim().length < 12) return res.status(400).json({ message: "That key looks too short." });
+    const override: EngineOverride = { provider, key: String(key).trim(), model: model ? String(model).trim() : undefined };
+    const check = await verifyKey(override);
+    if (!check.ok) return res.status(400).json({ message: check.message });
+    const session = req.authToken ? tokens.get(req.authToken) : undefined;
+    if (session) session.engine = override;
+    res.json({ ...engineStatus(override), message: check.message });
+  });
+
+  app.delete("/api/engine/key", auth, (req, res) => {
+    const session = req.authToken ? tokens.get(req.authToken) : undefined;
+    const had = !!session?.engine;
+    if (session) delete session.engine;
+    res.json({ ...engineStatus(), removed: had });
+  });
 
   app.post("/api/auth/register", (req, res) => {
     const { email, name, password } = req.body ?? {};
@@ -299,19 +332,37 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     res.json(run);
   });
 
-  app.post("/api/workspaces/:id/runs", auth, (req, res) => {
+  app.post("/api/workspaces/:id/runs", auth, async (req, res) => {
     const ws = ownWorkspace(req, res, Number(req.params.id));
     if (!ws) return;
     const { brief, platform, tone } = req.body ?? {};
     if (!brief || String(brief).trim().length < 8) {
       return res.status(400).json({ message: "Write a brief of at least 8 characters." });
     }
-    const run = storage.createRun(ws.id, {
+    const payload = {
       brief: String(brief).trim(),
       platform: platform ? String(platform) : "TikTok",
       tone: tone ? String(tone) : "Witty, self-aware, slightly sarcastic",
-    });
-    res.json(run);
+    };
+    const agents = storage.listRoles(ws.id).map((r) => r.name);
+
+    let output: string | undefined;
+    let engine = "local";
+    const engineOverride = sessionEngine(req);
+    if (modelEnabled(engineOverride)) {
+      try {
+        const pkg = await generateWithModel({ ...payload, agentNames: agents }, engineOverride);
+        if (pkg) {
+          output = JSON.stringify(pkg);
+          engine = "model";
+        }
+      } catch (err) {
+        console.warn("[model] falling back to the local engine:", err instanceof Error ? err.message : err);
+      }
+    }
+
+    const run = storage.createRun(ws.id, { ...payload, output });
+    res.json({ ...run, engine });
   });
 
   app.delete("/api/runs/:id", auth, (req, res) => {

@@ -398,6 +398,8 @@ export type Script = {
 export type ContentPackage = {
   theme: string;
   themeLabel: string;
+  engine?: "local" | "model";
+  modelName?: string;
   platform: string;
   tone: string;
   brief: string;
@@ -579,6 +581,31 @@ export function generatePackage(opts: {
     ],
   };
 
+  return assemblePackage({ brief, platform, tone: opts.tone }, { director, scripts, themeLabel: theme.label });
+}
+
+/**
+ * Deterministic assembly stage. Editor, strategist and QA layers are derived from
+ * the creative core, so the same function finishes packages written by a local
+ * lexicon or by a live language model.
+ */
+export function assemblePackage(
+  opts: { brief: string; platform?: string; tone: string },
+  core: { director: ContentPackage["director"]; scripts: Script[]; themeLabel?: string },
+): ContentPackage {
+  const brief = opts.brief.trim();
+  const platform = opts.platform || "TikTok";
+  const tone = opts.tone;
+  const theme = detectTheme(brief);
+  const seed = hash(brief + platform + tone);
+  const prop = pick(theme.props, seed, 3);
+  const prop2 = pick(theme.props, seed, 4);
+  const motif = pick(theme.motifs, seed, 5);
+  const tropes = [pick(theme.tropes, seed, 1), pick(theme.tropes, seed, 2), pick(theme.tropes, seed, 4)];
+  const characterName = core.director.characterName;
+  const scripts = core.scripts;
+  const director = core.director;
+
   const editor = {
     scripts: scripts.map((s) => ({
       title: s.title,
@@ -648,14 +675,15 @@ export function generatePackage(opts: {
 
   return {
     theme: theme.key,
-    themeLabel: theme.label,
+    themeLabel: core.themeLabel ?? theme.label,
     platform,
-    tone: opts.tone,
+    tone,
     brief,
     director,
     scripts,
     editor,
     strategist,
     qa,
+    engine: "local",
   };
 }

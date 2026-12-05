@@ -52,6 +52,8 @@ export type Script = {
 export type ContentPackage = {
   theme: string;
   themeLabel: string;
+  engine?: "local" | "model";
+  modelName?: string;
   platform: string;
   tone: string;
   brief: string;

@@ -62,6 +62,19 @@ export function exportUrl(workspaceId: number, format: "json" | "csv", runId?: n
   return `${API_BASE}/api/workspaces/${workspaceId}/export?${q.toString()}`;
 }
 
+export type EngineStatus = {
+  mode: "local" | "model";
+  provider: string | null;
+  model: string | null;
+  source?: "session" | "server";
+  keyHint?: string | null;
+  note: string;
+  message?: string;
+};
+
+export const useEngine = () =>
+  useQuery({ queryKey: ["/api/engine"], queryFn: () => api<EngineStatus>("/api/engine"), staleTime: 30_000 });
+
 export const useWorkspaces = () =>
   useQuery({ queryKey: ["/api/workspaces"], queryFn: () => api<import("./types").Workspace[]>("/api/workspaces") });
 

@@ -242,6 +242,20 @@ export default function RunPage() {
           <span>{run.platform}</span>
           <span className="text-border">/</span>
           <span>{pkg.themeLabel}</span>
+          <span className="text-border">/</span>
+          <span
+            data-testid="badge-engine"
+            className={cn(
+              "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5",
+              pkg.engine === "model"
+                ? "border-[#7fae6a]/40 bg-[#7fae6a]/10 text-[#a9cf98]"
+                : "border-border bg-white/[0.03] text-muted-foreground",
+            )}
+            title={pkg.modelName ? `Written by ${pkg.modelName}` : "Deterministic studio engine"}
+          >
+            <span className={cn("h-1 w-1 rounded-full", pkg.engine === "model" ? "bg-[#7fae6a]" : "bg-border")} />
+            {pkg.engine === "model" ? "Live model" : "Local engine"}
+          </span>
         </div>
         <div className="mt-2 flex flex-wrap items-end justify-between gap-3">
           <h1 className="text-[30px] font-semibold leading-none text-foreground sm:text-[34px]">
