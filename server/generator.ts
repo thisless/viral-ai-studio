@@ -226,6 +226,9 @@ const THEMES: Theme[] = [
       "POV: your physio finally watches your form video",
       "I quit caffeine for a month and it fixed nothing",
       "The exercise that made my knee worse",
+      "Week six: I still cannot squat to depth",
+      "My physio said six months. It took fourteen.",
+      "Nobody films the slow comeback, so I am filming it",
     ],
     motifs: ["chalk dust", "a stopwatch", "a taped thumb", "a chalkboard tally", "a slow exhale"],
     hashtags: ["#GymTok", "#FormCheck", "#ComebackSeason", "#StrengthTraining", "#NoShortcuts"],
@@ -460,6 +463,33 @@ function isoDate(offsetDays: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+/**
+ * Hooks that share words with the brief win, so a knee-surgery comeback does not
+ * open on a line about caffeine. Remaining slots stay seeded and deterministic.
+ */
+function selectHooks(pool: string[], brief: string, seed: number, count: number): string[] {
+  const words = (text: string) =>
+    (text.toLowerCase().match(/[a-z]{4,}/g) ?? []).filter(
+      (w) => !["that", "this", "with", "from", "your", "they", "have", "will", "into", "over", "about", "documenting"].includes(w),
+    );
+  const briefWords = new Set(words(brief));
+  const ranked = pool
+    .map((hook, index) => ({ hook, index, hits: words(hook).filter((w) => briefWords.has(w)).length }))
+    .filter((item) => item.hits > 0)
+    .sort((a, b) => b.hits - a.hits || a.index - b.index)
+    .map((item) => item.hook);
+
+  const picked: string[] = [];
+  for (const hook of ranked) {
+    if (picked.length < count && !picked.includes(hook)) picked.push(hook);
+  }
+  for (let round = 0; picked.length < count && round < pool.length * 2; round++) {
+    const hook = pick(pool, seed, round * 3 + 1);
+    if (!picked.includes(hook)) picked.push(hook);
+  }
+  return picked.slice(0, count);
+}
+
 export function generatePackage(opts: {
   brief: string;
   platform: string;
@@ -482,8 +512,7 @@ export function generatePackage(opts: {
   const toneWord = pick(theme.toneWords, seed, 6);
   const tropes = [pick(theme.tropes, seed, 1), pick(theme.tropes, seed, 2), pick(theme.tropes, seed, 4)];
   const cta = CTA_BY_PLATFORM[platform] ?? CTA_BY_PLATFORM.TikTok;
-  const hookPool = theme.hooks;
-  const hooks = [0, 1, 2].map((i) => pick(hookPool, seed, i * 3 + 1));
+  const hooks = selectHooks(theme.hooks, brief, seed, 3);
 
   const scripts: Script[] = hooks.map((hook, i) => {
     const title = hook.replace(/^POV:\s*/i, "");
