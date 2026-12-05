@@ -557,7 +557,7 @@ export function generatePackage(opts: {
     characterName,
     handle,
     archetype: theme.archetype,
-    logline: `${characterName} is a ${theme.archetype} who treats ${platform} like a confessional and a battlefield at the same time.`,
+    logline: `${characterName} is ${/^[aeiou]/i.test(theme.archetype) ? "an" : "a"} ${theme.archetype} who treats ${platform} like a confessional and a battlefield at the same time.`,
     bio: `${characterName} (${handle}). ${arc}. Currently based wherever the light is worst. Known for ${tropes[0]} videos, an unhealthy attachment to ${prop}, and ${toneWord} delivery that reads as confidence until it doesn't.`,
     audience: theme.audience,
     palette: theme.palette,
