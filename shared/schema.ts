@@ -15,6 +15,8 @@ export const workspaces = sqliteTable("workspaces", {
   userId: integer("user_id").notNull(),
   name: text("name").notNull(),
   brief: text("brief").notNull().default(""),
+  modelProvider: text("model_provider"),
+  modelName: text("model_name"),
   createdAt: text("created_at").notNull(),
 });
 

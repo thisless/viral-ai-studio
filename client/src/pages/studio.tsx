@@ -23,7 +23,7 @@ export default function StudioPage() {
   const runs = useRuns(currentId ?? undefined);
   const roles = useRoles(currentId ?? undefined);
   const schedules = useSchedules(currentId ?? undefined);
-  const engine = useEngine();
+  const engine = useEngine(currentId ?? undefined);
   const queryClient = useQueryClient();
   const [, navigate] = useLocation();
 

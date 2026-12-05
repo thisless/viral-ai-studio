@@ -16,6 +16,15 @@ import { generatePackage } from "./generator";
 const sqlite = new Database("data.db");
 sqlite.pragma("journal_mode = WAL");
 
+// Older demo databases predate the per-studio model columns.
+for (const column of ["model_provider", "model_name"]) {
+  try {
+    sqlite.exec(`ALTER TABLE workspaces ADD COLUMN ${column} TEXT`);
+  } catch {
+    /* column already exists */
+  }
+}
+
 sqlite.exec(`
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -29,6 +38,8 @@ CREATE TABLE IF NOT EXISTS workspaces (
   user_id INTEGER NOT NULL,
   name TEXT NOT NULL,
   brief TEXT NOT NULL DEFAULT '',
+  model_provider TEXT,
+  model_name TEXT,
   created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS roles (
@@ -157,7 +168,10 @@ export interface IStorage {
   listWorkspaces(userId: number): Workspace[];
   getWorkspace(id: number): Workspace | undefined;
   createWorkspace(userId: number, name: string, brief: string): Workspace;
-  updateWorkspace(id: number, data: { name?: string; brief?: string }): Workspace | undefined;
+  updateWorkspace(
+    id: number,
+    data: { name?: string; brief?: string; modelProvider?: string | null; modelName?: string | null },
+  ): Workspace | undefined;
   deleteWorkspace(id: number): void;
   listRoles(workspaceId: number): Role[];
   getRole(id: number): Role | undefined;
@@ -201,8 +215,17 @@ export class DatabaseStorage implements IStorage {
     return db.insert(workspaces).values({ userId, name, brief, createdAt: now() }).returning().get();
   }
 
-  updateWorkspace(id: number, data: { name?: string; brief?: string }): Workspace | undefined {
-    return db.update(workspaces).set(data).where(eq(workspaces.id, id)).returning().get();
+  updateWorkspace(
+    id: number,
+    data: { name?: string; brief?: string; modelProvider?: string | null; modelName?: string | null },
+  ): Workspace | undefined {
+    const patch: Record<string, unknown> = {};
+    if (data.name !== undefined) patch.name = data.name;
+    if (data.brief !== undefined) patch.brief = data.brief;
+    if (data.modelProvider !== undefined) patch.modelProvider = data.modelProvider;
+    if (data.modelName !== undefined) patch.modelName = data.modelName;
+    if (!Object.keys(patch).length) return this.getWorkspace(id);
+    return db.update(workspaces).set(patch).where(eq(workspaces.id, id)).returning().get();
   }
 
   deleteWorkspace(id: number): void {

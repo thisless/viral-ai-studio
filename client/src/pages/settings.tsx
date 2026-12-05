@@ -19,7 +19,7 @@ const PROVIDER_OPTIONS = [
 
 export default function SettingsPage() {
   const { workspaces, current, currentId, setCurrentId, refresh } = useWorkspace();
-  const engine = useEngine();
+  const engine = useEngine(currentId ?? undefined);
   const runs = useRuns(currentId ?? undefined);
   const schedules = useSchedules(currentId ?? undefined);
   const queryClient = useQueryClient();
@@ -32,13 +32,51 @@ export default function SettingsPage() {
   const [creating, setCreating] = useState(false);
   const [newWs, setNewWs] = useState({ name: "", brief: "" });
   const [provider, setProvider] = useState("openai");
-  const [model, setModel] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [keyBusy, setKeyBusy] = useState(false);
   const [engineNote, setEngineNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const [wsProvider, setWsProvider] = useState("");
+  const [wsModel, setWsModel] = useState("");
+  const [prefsBusy, setPrefsBusy] = useState(false);
+  const [prefsNote, setPrefsNote] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    setWsProvider(current?.modelProvider ?? "");
+    setWsModel(current?.modelName ?? "");
+    setPrefsNote(null);
+  }, [current?.id, current?.modelProvider, current?.modelName]);
 
   const live = engine.data?.mode === "model";
   const activeProvider = PROVIDER_OPTIONS.find((p) => p.id === provider) ?? PROVIDER_OPTIONS[0];
+  const wsModelPlaceholder =
+    (PROVIDER_OPTIONS.find((p) => p.id === wsProvider) ?? PROVIDER_OPTIONS[0]).defaultModel;
+
+  async function saveModel(e: React.FormEvent) {
+    e.preventDefault();
+    if (!currentId || prefsBusy) return;
+    setPrefsBusy(true);
+    setPrefsNote(null);
+    try {
+      await api(`/api/workspaces/${currentId}/engine`, {
+        method: "PUT",
+        body: { provider: wsProvider || null, model: wsModel.trim() || null },
+      });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["/api/engine"] }),
+        queryClient.invalidateQueries({ queryKey: ["/api/workspaces"] }),
+      ]);
+      setPrefsNote({
+        ok: true,
+        text: wsProvider
+          ? `${PROVIDER_OPTIONS.find((p) => p.id === wsProvider)?.label} is now this studio's model.`
+          : "This studio follows the server default again.",
+      });
+    } catch (err) {
+      setPrefsNote({ ok: false, text: err instanceof Error ? err.message : "Could not save the model." });
+    } finally {
+      setPrefsBusy(false);
+    }
+  }
 
   async function connect(e: React.FormEvent) {
     e.preventDefault();
@@ -48,7 +86,7 @@ export default function SettingsPage() {
     try {
       const res = await api<{ message?: string }>("/api/engine/key", {
         method: "POST",
-        body: { provider, key: apiKey.trim(), model: model.trim() || undefined },
+        body: { provider, key: apiKey.trim() },
       });
       setApiKey("");
       setEngineNote({ ok: true, text: res.message ?? "Key connected. New runs use the live model." });
@@ -61,11 +99,11 @@ export default function SettingsPage() {
     }
   }
 
-  async function disconnect() {
+  async function disconnect(id: string) {
     setKeyBusy(true);
     try {
-      await api("/api/engine/key", { method: "DELETE" });
-      setEngineNote({ ok: true, text: "Key removed. Runs fall back to the local engine." });
+      await api(`/api/engine/key?provider=${id}`, { method: "DELETE" });
+      setEngineNote({ ok: true, text: "Key removed from this session." });
       await queryClient.invalidateQueries({ queryKey: ["/api/engine"] });
     } catch (err) {
       setEngineNote({ ok: false, text: err instanceof Error ? err.message : "Could not remove the key." });
@@ -333,38 +371,109 @@ export default function SettingsPage() {
                 {live ? "Live model" : "Local"}
               </span>
             </div>
-            <p className="mt-2 text-[12px] leading-relaxed text-muted-foreground">
+            <p className="mt-2 text-[12px] leading-relaxed text-muted-foreground" data-testid="text-engine-summary">
               {live
-                ? `Character bibles and scripts are written by ${engine.data?.provider} · ${engine.data?.model}. Editor cuts, the posting plan and QA stay deterministic, and any provider error falls back to the local engine.`
-                : "Character bibles and scripts come from the built-in lexicon, so output is reproducible for the same brief, platform and tone. Connect a provider key below to have a real model write them instead."}
+                ? `Character bibles and scripts for this studio are written by ${engine.data?.provider} · ${engine.data?.model}. Editor cuts, the posting plan and QA stay deterministic, and any provider error falls back to the local engine.`
+                : engine.data?.note ?? "Character bibles and scripts come from the built-in lexicon."}
             </p>
-            {live ? (
-              <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-[4px] border border-border/70 bg-white/[0.02] px-2.5 py-2">
-                <span className="mono text-[12px] tracking-[0.02em] text-muted-foreground">
-                  {engine.data?.source === "session" ? "Your key" : "Server key"}
-                  {engine.data?.keyHint ? ` ${engine.data.keyHint}` : ""}
-                </span>
-                <span className="text-[12px] text-muted-foreground/70">Model calls are billed by your provider.</span>
-                {engine.data?.source === "session" ? (
-                  <button
-                    type="button"
-                    onClick={disconnect}
-                    disabled={keyBusy}
-                    data-testid="button-engine-disconnect"
-                    className="ml-auto rounded-[3px] border border-border px-2 py-1 text-[12px] text-muted-foreground transition-colors hover:border-destructive/40 hover:text-destructive disabled:opacity-50"
-                  >
-                    Disconnect
-                  </button>
-                ) : null}
-              </div>
-            ) : null}
 
-            <div className="mt-4 border-t border-border/70 pt-3">
+            <div className="mt-3 border-t border-border/70 pt-3">
               <div className="flex items-center justify-between gap-2">
-                <span className="mono text-[12px] uppercase tracking-[0.1em] text-muted-foreground">
-                  Connect a provider
-                </span>
+                <span className="mono text-[12px] uppercase tracking-[0.1em] text-muted-foreground">Studio model</span>
+                <span className="text-[12px] text-muted-foreground/60">Saved per studio</span>
+              </div>
+              <form onSubmit={saveModel} className="mt-2 grid gap-2 sm:grid-cols-2">
+                <label className="block">
+                  <span className="mono block text-[12px] uppercase tracking-[0.1em] text-muted-foreground/70">
+                    Provider
+                  </span>
+                  <select
+                    value={wsProvider}
+                    onChange={(e) => setWsProvider(e.target.value)}
+                    data-testid="select-workspace-provider"
+                    className="mt-1 w-full rounded-[4px] border border-border bg-transparent px-2.5 py-2 text-[12.5px] text-foreground outline-none transition-colors focus:border-primary/50"
+                  >
+                    <option value="" className="bg-[#111214]">
+                      Server default
+                    </option>
+                    {PROVIDER_OPTIONS.map((p) => (
+                      <option key={p.id} value={p.id} className="bg-[#111214]">
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block">
+                  <span className="mono block text-[12px] uppercase tracking-[0.1em] text-muted-foreground/70">
+                    Model
+                  </span>
+                  <input
+                    value={wsModel}
+                    onChange={(e) => setWsModel(e.target.value)}
+                    placeholder={wsModelPlaceholder}
+                    data-testid="input-workspace-model"
+                    className="mt-1 w-full rounded-[4px] border border-border bg-transparent px-2.5 py-2 text-[12.5px] text-foreground outline-none transition-colors placeholder:text-muted-foreground/40 focus:border-primary/50"
+                  />
+                </label>
+                <div className="sm:col-span-2 flex flex-wrap items-center gap-2">
+                  <button
+                    type="submit"
+                    disabled={prefsBusy || !currentId}
+                    data-testid="button-save-workspace-model"
+                    className="inline-flex items-center gap-1.5 rounded-[4px] border border-border px-3 py-1.5 text-[12.5px] text-foreground transition-colors hover:border-primary/50 disabled:opacity-40"
+                  >
+                    {prefsBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                    Save for this studio
+                  </button>
+                  <span className="text-[12px] text-muted-foreground/70">
+                    Keys stay with your session, so another studio can use a different provider.
+                  </span>
+                </div>
+              </form>
+              {prefsNote ? (
+                <p
+                  data-testid="text-workspace-model-note"
+                  className={cn("mt-2 text-[12px]", prefsNote.ok ? "text-[#a9cf98]" : "text-destructive")}
+                >
+                  {prefsNote.text}
+                </p>
+              ) : null}
+            </div>
+
+            <div className="mt-3 border-t border-border/70 pt-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="mono text-[12px] uppercase tracking-[0.1em] text-muted-foreground">Your keys</span>
                 <span className="text-[12px] text-muted-foreground/60">Session only</span>
+              </div>
+              <div className="mt-2 flex flex-wrap gap-1.5" data-testid="list-connected-keys">
+                {PROVIDER_OPTIONS.map((p) => {
+                  const on = engine.data?.connected?.includes(p.id);
+                  return (
+                    <span
+                      key={p.id}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-[3px] border px-1.5 py-1 font-mono text-[12px]",
+                        on
+                          ? "border-[#7fae6a]/35 bg-[#7fae6a]/10 text-[#a9cf98]"
+                          : "border-border/70 text-muted-foreground/50",
+                      )}
+                    >
+                      {p.label}
+                      {on ? (
+                        <button
+                          type="button"
+                          onClick={() => disconnect(p.id)}
+                          disabled={keyBusy}
+                          data-testid={`button-disconnect-${p.id}`}
+                          aria-label={`Disconnect ${p.label}`}
+                          className="ml-0.5 text-muted-foreground transition-colors hover:text-destructive disabled:opacity-40"
+                        >
+                          ×
+                        </button>
+                      ) : null}
+                    </span>
+                  );
+                })}
               </div>
               <form onSubmit={connect} className="mt-2 grid gap-2 sm:grid-cols-2">
                 <label className="block">
@@ -385,18 +494,6 @@ export default function SettingsPage() {
                   </select>
                 </label>
                 <label className="block">
-                  <span className="mono block text-[12px] uppercase tracking-[0.1em] text-muted-foreground/70">
-                    Model
-                  </span>
-                  <input
-                    value={model}
-                    onChange={(e) => setModel(e.target.value)}
-                    placeholder={activeProvider.defaultModel}
-                    data-testid="input-engine-model"
-                    className="mt-1 w-full rounded-[4px] border border-border bg-transparent px-2.5 py-2 text-[12.5px] text-foreground outline-none transition-colors placeholder:text-muted-foreground/40 focus:border-primary/50"
-                  />
-                </label>
-                <label className="block sm:col-span-2">
                   <span className="mono block text-[12px] uppercase tracking-[0.1em] text-muted-foreground/70">
                     API key
                   </span>
@@ -422,17 +519,14 @@ export default function SettingsPage() {
                     {keyBusy ? "Checking key" : "Connect key"}
                   </button>
                   <span className="text-[12px] text-muted-foreground/70">
-                    Kept in this server session only, never written to the database or returned to the browser.
+                    Held in this server session only, never written to the database.
                   </span>
                 </div>
               </form>
               {engineNote ? (
                 <p
                   data-testid="text-engine-note"
-                  className={cn(
-                    "mt-2 text-[12px] leading-relaxed",
-                    engineNote.ok ? "text-[#a9cf98]" : "text-destructive",
-                  )}
+                  className={cn("mt-2 text-[12px] leading-relaxed", engineNote.ok ? "text-[#a9cf98]" : "text-destructive")}
                 >
                   {engineNote.text}
                 </p>

@@ -2,9 +2,9 @@ import type { Express, Request, Response, NextFunction } from "express";
 import type { Server } from "node:http";
 import { randomBytes } from "node:crypto";
 import { storage, ensureSeed, hashPassword, verifyPassword, DEMO_EMAIL } from "./storage";
-import { engineStatus, generateWithModel, isProvider, modelEnabled, verifyKey, type EngineOverride } from "./model";
+import { engineStatus, generateWithModel, isProvider, modelEnabled, verifyKey, type KeyStore } from "./model";
 
-type Session = { userId: number; engine?: EngineOverride };
+type Session = { userId: number; keys?: KeyStore };
 const tokens = new Map<string, Session>();
 
 declare global {
@@ -64,34 +64,70 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   ensureSeed();
 
   app.get("/api/health", (_req, res) => res.json({ ok: true }));
-  const sessionEngine = (req: Request) => (req.authToken ? tokens.get(req.authToken)?.engine : undefined);
+  const sessionOf = (req: Request) => (req.authToken ? tokens.get(req.authToken) : undefined);
 
+  const prefsOf = (workspaceId?: number | null) => {
+    if (!workspaceId) return null;
+    const ws = storage.getWorkspace(workspaceId);
+    if (!ws) return null;
+    return { provider: ws.modelProvider, model: ws.modelName };
+  };
+
+  // Resolves the engine for one studio: its saved provider/model plus any session keys.
   app.get("/api/engine", (req, res) => {
     const token = (req.headers.authorization ?? "").startsWith("Bearer ")
       ? (req.headers.authorization as string).slice(7)
       : typeof req.query.token === "string"
         ? req.query.token
         : "";
-    res.json(engineStatus(token ? tokens.get(token)?.engine : undefined));
+    const session = token ? tokens.get(token) : undefined;
+    const workspaceId = req.query.workspaceId ? Number(req.query.workspaceId) : null;
+    const ws = workspaceId ? storage.getWorkspace(workspaceId) : undefined;
+    if (ws && (!session || ws.userId !== session.userId)) {
+      return res.status(404).json({ message: "Workspace not found" });
+    }
+    res.json(engineStatus(prefsOf(ws?.id), session?.keys));
+  });
+
+  app.put("/api/workspaces/:id/engine", auth, (req, res) => {
+    const ws = ownWorkspace(req, res, Number(req.params.id));
+    if (!ws) return;
+    const { provider, model } = req.body ?? {};
+    if (provider !== null && provider !== undefined && !isProvider(provider)) {
+      return res.status(400).json({ message: "Choose a supported provider." });
+    }
+    const updated = storage.updateWorkspace(ws.id, {
+      modelProvider: provider ? String(provider) : null,
+      modelName: model ? String(model).trim() : null,
+    });
+    res.json({ ...updated, engine: engineStatus(prefsOf(ws.id), sessionOf(req)?.keys) });
   });
 
   app.post("/api/engine/key", auth, async (req, res) => {
-    const { provider, key, model } = req.body ?? {};
+    const { provider, key } = req.body ?? {};
     if (!isProvider(provider)) return res.status(400).json({ message: "Choose a supported provider." });
     if (!key || String(key).trim().length < 12) return res.status(400).json({ message: "That key looks too short." });
-    const override: EngineOverride = { provider, key: String(key).trim(), model: model ? String(model).trim() : undefined };
-    const check = await verifyKey(override);
+    const check = await verifyKey(provider, String(key));
     if (!check.ok) return res.status(400).json({ message: check.message });
-    const session = req.authToken ? tokens.get(req.authToken) : undefined;
-    if (session) session.engine = override;
-    res.json({ ...engineStatus(override), message: check.message });
+    const session = sessionOf(req);
+    if (session) session.keys = { ...(session.keys ?? {}), [provider]: String(key).trim() };
+    res.json({ ...engineStatus(prefsOf(req.body?.workspaceId ? Number(req.body.workspaceId) : null), session?.keys), message: check.message });
   });
 
   app.delete("/api/engine/key", auth, (req, res) => {
-    const session = req.authToken ? tokens.get(req.authToken) : undefined;
-    const had = !!session?.engine;
-    if (session) delete session.engine;
-    res.json({ ...engineStatus(), removed: had });
+    const session = sessionOf(req);
+    const provider = req.query.provider;
+    const removed: string[] = [];
+    if (session?.keys) {
+      if (isProvider(provider)) {
+        if (session.keys[provider]) removed.push(provider);
+        delete session.keys[provider];
+      } else {
+        removed.push(...Object.keys(session.keys));
+        session.keys = {};
+      }
+    }
+    res.json({ ...engineStatus(prefsOf(req.body?.workspaceId ? Number(req.body.workspaceId) : null), session?.keys), removed });
   });
 
   app.post("/api/auth/register", (req, res) => {
@@ -348,10 +384,10 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
     let output: string | undefined;
     let engine = "local";
-    const engineOverride = sessionEngine(req);
-    if (modelEnabled(engineOverride)) {
+    const keys = sessionOf(req)?.keys;
+    if (modelEnabled(prefsOf(ws.id), keys)) {
       try {
-        const pkg = await generateWithModel({ ...payload, agentNames: agents }, engineOverride);
+        const pkg = await generateWithModel({ ...payload, agentNames: agents }, prefsOf(ws.id), keys);
         if (pkg) {
           output = JSON.stringify(pkg);
           engine = "model";

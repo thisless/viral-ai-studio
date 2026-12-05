@@ -3,6 +3,8 @@ export type Workspace = {
   userId: number;
   name: string;
   brief: string;
+  modelProvider?: string | null;
+  modelName?: string | null;
   createdAt: string;
 };
 

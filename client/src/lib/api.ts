@@ -66,14 +66,19 @@ export type EngineStatus = {
   mode: "local" | "model";
   provider: string | null;
   model: string | null;
-  source?: "session" | "server";
+  source?: "session" | "server" | null;
   keyHint?: string | null;
+  connected?: string[];
   note: string;
   message?: string;
 };
 
-export const useEngine = () =>
-  useQuery({ queryKey: ["/api/engine"], queryFn: () => api<EngineStatus>("/api/engine"), staleTime: 30_000 });
+export const useEngine = (workspaceId?: number) =>
+  useQuery({
+    queryKey: ["/api/engine", workspaceId ?? null],
+    queryFn: () => api<EngineStatus>(`/api/engine${workspaceId ? `?workspaceId=${workspaceId}` : ""}`),
+    staleTime: 15_000,
+  });
 
 export const useWorkspaces = () =>
   useQuery({ queryKey: ["/api/workspaces"], queryFn: () => api<import("./types").Workspace[]>("/api/workspaces") });

@@ -11,19 +11,16 @@ import { assemblePackage, type ContentPackage, type Script } from "./generator";
 
 export type Provider = "openai" | "anthropic" | "openrouter" | "groq" | "google";
 
-export type EngineOverride = {
-  provider: Provider;
-  key: string;
-  model?: string;
-};
+export type EnginePrefs = { provider?: string | null; model?: string | null };
+export type KeyStore = Partial<Record<Provider, string>>;
 
 type EngineConfig = {
   provider: Provider;
   key: string;
   model: string;
   baseUrl: string;
+  keySource: "session" | "server";
 };
-
 
 const LABELS: Record<Provider, string> = {
   openai: "OpenAI",
@@ -47,89 +44,113 @@ export function isProvider(value: unknown): value is Provider {
   return typeof value === "string" && (PROVIDERS as string[]).includes(value);
 }
 
-function readConfig(override?: EngineOverride | null): EngineConfig | null {
-  if (override && override.key.trim()) {
-    const provider: Provider = isProvider(override.provider) ? override.provider : "openai";
-    const fallback = DEFAULTS[provider];
-    return {
-      provider,
-      key: override.key.trim(),
-      model: override.model?.trim() || fallback.model,
-      baseUrl: (process.env.MODEL_BASE_URL || fallback.baseUrl).replace(/\/$/, ""),
-    };
-  }
-  const explicit = process.env.MODEL_PROVIDER as Provider | undefined;
-  const key =
-    process.env.MODEL_API_KEY ||
-    process.env.OPENAI_API_KEY ||
-    process.env.ANTHROPIC_API_KEY ||
-    process.env.OPENROUTER_API_KEY ||
-    process.env.GROQ_API_KEY ||
-    process.env.GEMINI_API_KEY ||
-    "";
-  if (!key.trim()) return null;
+export function providerLabel(provider: Provider) {
+  return LABELS[provider];
+}
 
-  let provider: Provider = explicit ?? "openai";
-  if (!explicit) {
-    if (process.env.ANTHROPIC_API_KEY) provider = "anthropic";
-    else if (process.env.OPENROUTER_API_KEY) provider = "openrouter";
-    else if (process.env.GROQ_API_KEY) provider = "groq";
-    else if (process.env.GEMINI_API_KEY) provider = "google";
-  }
-  const fallback = DEFAULTS[provider] ?? DEFAULTS.openai;
+export function defaultModel(provider: Provider) {
+  return DEFAULTS[provider].model;
+}
+
+/** Provider keys can arrive from the server environment, one per vendor. */
+function envKey(provider: Provider): string | null {
+  const named: Record<Provider, string | undefined> = {
+    openai: process.env.OPENAI_API_KEY,
+    anthropic: process.env.ANTHROPIC_API_KEY,
+    openrouter: process.env.OPENROUTER_API_KEY,
+    groq: process.env.GROQ_API_KEY,
+    google: process.env.GEMINI_API_KEY,
+  };
+  const key = process.env.MODEL_API_KEY || named[provider] || "";
+  return key.trim() || null;
+}
+
+function envProvider(): Provider | null {
+  const explicit = process.env.MODEL_PROVIDER;
+  if (isProvider(explicit)) return explicit;
+  return PROVIDERS.find((p) => !!envKey(p)) ?? null;
+}
+
+/**
+ * A workspace stores the provider and model it prefers. The key itself never touches
+ * the database: it comes from the signed-in session, then the server environment.
+ */
+export function resolveConfig(prefs?: EnginePrefs | null, keys?: KeyStore | null): EngineConfig | null {
+  const wanted = isProvider(prefs?.provider) ? prefs.provider : null;
+  const provider = wanted ?? envProvider();
+  if (!provider) return null;
+
+  const sessionKey = keys?.[provider]?.trim();
+  const serverKey = envKey(provider);
+  const key = sessionKey || serverKey;
+  if (!key) return null;
+
+  const fallback = DEFAULTS[provider];
   return {
     provider,
-    key: key.trim(),
-    model: process.env.MODEL_NAME || fallback.model,
+    key,
+    model: prefs?.model?.trim() || (wanted ? fallback.model : process.env.MODEL_NAME || fallback.model),
     baseUrl: (process.env.MODEL_BASE_URL || fallback.baseUrl).replace(/\/$/, ""),
+    keySource: sessionKey ? "session" : "server",
   };
 }
 
-export function engineStatus(override?: EngineOverride | null) {
-  const cfg = readConfig(override);
+export function engineStatus(prefs?: EnginePrefs | null, keys?: KeyStore | null) {
+  const cfg = resolveConfig(prefs, keys);
+  const wanted = isProvider(prefs?.provider) ? prefs.provider : null;
+  const connected = PROVIDERS.filter((p) => !!keys?.[p]?.trim() || !!envKey(p));
   if (!cfg) {
     return {
       mode: "local" as const,
-      provider: null,
-      model: null,
-      note: "Deterministic studio engine — no provider key configured.",
+      provider: wanted,
+      model: prefs?.model?.trim() || null,
+      source: null,
+      keyHint: null,
+      connected,
+      note: wanted
+        ? `This studio is set to ${LABELS[wanted]}, but no ${LABELS[wanted]} key is connected.`
+        : "Deterministic studio engine — no provider key configured.",
     };
   }
   return {
     mode: "model" as const,
     provider: cfg.provider,
     model: cfg.model,
-    source: override?.key.trim() ? ("session" as const) : ("server" as const),
+    source: cfg.keySource,
     keyHint: cfg.key.length > 4 ? `…${cfg.key.slice(-4)}` : null,
+    connected,
     note: "Scripts are written by a live model, then assembled by the studio pipeline.",
   };
 }
 
-export function modelEnabled(override?: EngineOverride | null) {
-  return readConfig(override) !== null;
+export function modelEnabled(prefs?: EnginePrefs | null, keys?: KeyStore | null) {
+  return resolveConfig(prefs, keys) !== null;
 }
 
 /** Cheap provider-side key check so settings can say "verified" instead of "saved". */
-export async function verifyKey(override: EngineOverride): Promise<{ ok: boolean; message: string }> {
-  const cfg = readConfig(override);
-  if (!cfg) return { ok: false, message: "Add a key first." };
+export async function verifyKey(provider: Provider, key: string): Promise<{ ok: boolean; message: string }> {
+  if (!key.trim()) return { ok: false, message: "Add a key first." };
+  const baseUrl = (process.env.MODEL_BASE_URL || DEFAULTS[provider].baseUrl).replace(/\/$/, "");
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 20_000);
   const headers: Record<string, string> =
-    cfg.provider === "anthropic"
-      ? { "x-api-key": cfg.key, "anthropic-version": "2023-06-01" }
-      : cfg.provider === "google"
-        ? { "x-goog-api-key": cfg.key }
-        : { authorization: `Bearer ${cfg.key}` };
+    provider === "anthropic"
+      ? { "x-api-key": key.trim(), "anthropic-version": "2023-06-01" }
+      : provider === "google"
+        ? { "x-goog-api-key": key.trim() }
+        : { authorization: `Bearer ${key.trim()}` };
   try {
-    const res = await fetch(`${cfg.baseUrl}/models`, { headers, signal: controller.signal });
-    if (res.ok) return { ok: true, message: "Key verified with the provider." };
+    const res = await fetch(`${baseUrl}/models`, { headers, signal: controller.signal });
+    if (res.ok) return { ok: true, message: `${LABELS[provider]} key verified.` };
     await res.text();
     if (res.status === 401 || res.status === 403) {
-      return { ok: false, message: `The provider rejected that key (${res.status}). Check that it is an ${LABELS[cfg.provider]} key with no extra spaces.` };
+      return {
+        ok: false,
+        message: `The provider rejected that key (${res.status}). Check that it is an ${LABELS[provider]} key with no extra spaces.`,
+      };
     }
     // Some gateways and proxies do not expose /models; the key may still work.
-    return { ok: true, message: `Saved. Provider returned ${res.status} for its key check, which some gateways do.` };
+    return { ok: true, message: `Saved. ${LABELS[provider]} returned ${res.status} for its key check, which some gateways do.` };
   } catch (err) {
     return { ok: false, message: `Could not reach the provider: ${err instanceof Error ? err.message : err}` };
   } finally {
@@ -440,9 +461,10 @@ export async function generateWithModel(
     tone: string;
     agentNames?: string[];
   },
-  override?: EngineOverride | null,
+  prefs?: EnginePrefs | null,
+  keys?: KeyStore | null,
 ): Promise<ContentPackage | null> {
-  const cfg = readConfig(override);
+  const cfg = resolveConfig(prefs, keys);
   if (!cfg) return null;
 
   const prompt = [
